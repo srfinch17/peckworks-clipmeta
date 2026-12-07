@@ -150,7 +150,7 @@ internal static class Program
 
             ReadTools.RegisterAll(registry, sandbox, reviewWatcher, selfLedger, drainJournal);
             WriteTools.RegisterAll(registry, sandbox, selfLedger);
-            QueueTools.RegisterAll(registry, sandbox, pump, drainJournal);
+            QueueTools.RegisterAll(registry, sandbox, pump, drainJournal, reviewWatcher, selfLedger);
 
             logger.Log(
                 $"clipmetamcp {McpSession.ServerVersion} serving; protocol {McpSession.LatestProtocolVersion}; " +

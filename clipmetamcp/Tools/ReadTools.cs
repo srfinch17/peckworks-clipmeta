@@ -656,7 +656,7 @@ public static class ReadTools
     /// <paramref name="journal"/> is non-null, tags the background pump auto-flushed since the
     /// last call are surfaced as <c>autoFlushed</c> (report-once via <see cref="DrainJournal.TakePending"/>).
     /// </summary>
-    private static JsonObject Watching(
+    internal static JsonObject Watching(
         JsonObject? args, LibrarySandbox sandbox,
         ReviewWatcher? watcher = null, SelfActionLedger? ledger = null,
         DrainJournal? journal = null)

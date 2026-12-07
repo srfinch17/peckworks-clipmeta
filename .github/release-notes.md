@@ -1,14 +1,12 @@
 Tag your game clips by voice, the moment they happen. clipmeta writes searchable metadata **inside** your MP4 files, so the tags travel with the clip.
 
-## What's new in v1.1.0
+## What's new in v1.2.0
 
-This release adds a way to see the internal structure of your clips as structured data. It builds on v1.0.1's write-safety work; tagging behavior is unchanged, and nothing here writes to your files.
+This release makes voice tagging quicker and brings the Claude Desktop extension up to the current MCP protocol. It builds on v1.1.0; your files and existing tags are untouched by the upgrade.
 
-- **Inspect a clip's internal structure as JSON.** A new read-only view exposes the full MP4 box/atom tree of a clip as machine-readable JSON: every box's type, friendly name, size, position, and (for metadata boxes) its value, with clipmeta's own tags flagged. Useful for scripts, a structure view on a web page, or just understanding how a file is laid out.
-  - In **Claude Desktop**, a new `clip_get_boxtree` tool lets Claude examine a clip's structure on request, as JSON or as a readable tree.
-  - From the **terminal**, `clipmetaview <clip>.mp4 --json` prints the structure as JSON, and `clipmetaview --definitions` prints a dictionary of what each box type means.
-- **One consistent structure view everywhere.** The tree renderer now lives in the shared core, so the readable tree from the command line and from the new Claude Desktop tool is identical, byte for byte.
-- **All of v1.0.1's safety carries forward.** Verified, all-or-nothing writes; the hard clips-folder sandbox; refusal on damaged or non-standard files. Reading and inspection stay lenient.
+- **Tag the clip you're watching in one step.** A new `library_tag_watching` tool finds the clip you are watching (or just saved from a game) and tags it in a single call. Before, Claude needed two calls for this, and each call is a pause while it thinks. It tags only when there is exactly one confident match. In every other case it writes nothing and asks you which clip you meant.
+- **Speaks the current MCP protocol (2026-07-28).** The extension now answers both the newer stateless style and the older handshake style, so it works with current and older hosts alike. Nothing changes in how you use it.
+- **All earlier safety carries forward.** Verified, all-or-nothing writes; the hard clips-folder sandbox; refusal on damaged or non-standard files.
 
 **Project site:** https://srfinch17.github.io/peckworks-clipmeta/
 

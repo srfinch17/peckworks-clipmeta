@@ -27,9 +27,15 @@ public static class QueueTools
     /// surface any tags the background pump auto-flushed since the last call as <c>autoFlushed</c>
     /// (report-once: <see cref="DrainJournal.TakePending"/> clears the buffer).
     /// </summary>
+    /// <remarks>
+    /// <paramref name="watcher"/> and <paramref name="ledger"/> feed only <c>library_tag_watching</c>,
+    /// which runs the same resolution as <c>library_watching</c> (pass the same instances Program.cs
+    /// gives <see cref="ReadTools"/>); null keeps the live-poll fallback, as in ReadTools.
+    /// </remarks>
     public static void RegisterAll(
         ToolRegistry registry, LibrarySandbox sandbox,
-        QueueDrainPump? pump = null, DrainJournal? journal = null)
+        QueueDrainPump? pump = null, DrainJournal? journal = null,
+        ReviewWatcher? watcher = null, SelfActionLedger? ledger = null)
     {
         ArgumentNullException.ThrowIfNull(registry);
         ArgumentNullException.ThrowIfNull(sandbox);
@@ -72,6 +78,41 @@ public static class QueueTools
             NoArgsSchema(),
             args => QueueStatus(args, sandbox, journal),
             _ => new JsonObject()));
+
+        registry.Register(new ToolDefinition(
+            "library_tag_watching",
+            "FAST PATH for 'tag this clip' / 'tag what I'm watching' / 'tag the clip I just saved': " +
+            "resolves the watched clip AND tags it in ONE call. Prefer this over library_watching " +
+            "followed by a write tool. It tags ONLY when the resolver has a single high-confidence " +
+            "live target (the same rule library_watching documents for 'you may tag it'); then " +
+            "'tagged' is true and 'landed' is 'written' (on disk now), 'queued' (the player still " +
+            "holds the clip; it is written automatically when the player advances or closes), or " +
+            "'dropped' (the clip disappeared before the write; tell the user). " +
+            "Otherwise NOTHING is written: 'tagged' is false, 'reason' says why, and 'watching' holds " +
+            "the full library_watching result, so confirm the clip with the user and then call " +
+            "library_queue_tag with the chosen path (do not call library_watching again). " +
+            "'fields', 'roster' and the accumulate rules are exactly those of library_queue_tag " +
+            "(notes/tags/players accumulate, the rest replace, empty string deletes); 'spoken_at' is " +
+            "exactly that of library_watching. Mention any 'review' advisories to the user. " +
+            "Requires a configured library.",
+            TagWatchingSchema(),
+            args => TagWatching(args, sandbox, pump, journal, watcher, ledger),
+            _ => new JsonObject { ["fields"] = new JsonObject { ["tags"] = "headshot" } }));
+    }
+
+    private static JsonObject TagWatchingSchema()
+    {
+        JsonObject schema = QueueTagSchema();
+        var properties = (JsonObject)schema["properties"]!;
+        properties.Remove("path");
+        properties["spoken_at"] = new JsonObject
+        {
+            ["type"] = "string",
+            ["description"] = "Optional ISO-8601 time the user dictated this tag; binds the clip that " +
+                              "was playing at that instant (see library_watching).",
+        };
+        schema["required"] = new JsonArray("fields");
+        return schema;
     }
 
     private static JsonObject QueueTagSchema() => new()
@@ -162,6 +203,109 @@ public static class QueueTools
         if (ReadTools.UnknownPlayerReview(playersValue, root, args?["roster"] as JsonArray) is { } review)
             result["review"] = review;
         return result;
+    }
+
+    /// <summary>
+    /// The one-call fast path: resolve the watched clip, and when (and only when) the resolver's own
+    /// verdict is a single confident live target, tag it through the same queue path as
+    /// <c>library_queue_tag</c>, then drain once so an unlocked clip lands in this same call.
+    /// The decision is the resolver's, not a new heuristic: see <see cref="AutoTagTarget"/>.
+    /// </summary>
+    private static JsonObject TagWatching(
+        JsonObject? args, LibrarySandbox sandbox, QueueDrainPump? pump, DrainJournal? journal,
+        ReviewWatcher? watcher, SelfActionLedger? ledger)
+    {
+        // Refuse a bad 'fields' BEFORE resolving: resolution marks the bound segment as consumed,
+        // which must not happen for a call that was never going to tag anything.
+        if (args?["fields"] is not JsonObject fields || fields.Count == 0)
+            throw new ToolException(
+                "The 'fields' argument is required: an object mapping field names to string values, " +
+                "e.g. { \"tags\": \"headshot\" }.");
+
+        var watchArgs = new JsonObject();
+        if (args["spoken_at"] is { } spokenAt)
+            watchArgs["spoken_at"] = spokenAt.DeepClone();
+        JsonObject watching = ReadTools.Watching(watchArgs, sandbox, watcher, ledger, journal);
+
+        if (AutoTagTarget(watching, out string reason) is not { } target)
+            return new JsonObject { ["tagged"] = false, ["reason"] = reason, ["watching"] = watching };
+
+        var queueArgs = new JsonObject { ["path"] = target, ["fields"] = fields.DeepClone() };
+        if (args["roster"] is { } roster)
+            queueArgs["roster"] = roster.DeepClone();
+        JsonObject queued = QueueTag(queueArgs, sandbox, pump);
+
+        // QueueTag drains BEFORE it enqueues, so an unlocked target is still sitting in the queue:
+        // drain once more so it lands now and reports under 'written' (never a silent later flush).
+        DrainReport drain = DrainUnderGate(sandbox.RequireRoot());
+        string fullPath = queued["queued"]!.GetValue<string>();
+        bool written = drain.Written.Contains(fullPath, StringComparer.OrdinalIgnoreCase);
+
+        var result = new JsonObject
+        {
+            ["tagged"] = true,
+            ["path"] = fullPath,
+            ["name"] = Path.GetFileName(fullPath),
+            ["source"] = watching["candidates"]![0]!["source"]!.GetValue<string>(),
+            // 'dropped' = the clip vanished between resolve and write; never report that as queued.
+            ["landed"] = written ? "written"
+                : drain.Dropped.Contains(fullPath, StringComparer.OrdinalIgnoreCase) ? "dropped"
+                : "queued",
+        };
+
+        // Advisories from both halves ride along (resolver review flags + unknown-player flags).
+        var review = new JsonArray();
+        foreach (JsonObject source in new[] { watching, queued })
+            if (source["review"] is JsonArray flags)
+                foreach (JsonNode? flag in flags)
+                    review.Add(flag!.DeepClone());
+        if (review.Count > 0)
+            result["review"] = review;
+        if (watching["advisory"] is { } advisory)
+            result["advisory"] = advisory.DeepClone();
+        if (watching["autoFlushed"] is JsonArray { Count: > 0 } autoFlushed)
+            result["autoFlushed"] = autoFlushed.DeepClone();
+        return result;
+    }
+
+    /// <summary>
+    /// Decides whether a <c>library_watching</c> response names a clip that may be tagged without
+    /// asking the user, and returns its path; otherwise null with a model-readable
+    /// <paramref name="reason"/>. Pure function over the response JSON, so it applies exactly the
+    /// rule the <c>library_watching</c> description gives the model: a live target exists, no
+    /// blocking warning, and the top candidate is high-confidence with no note to confirm.
+    /// </summary>
+    internal static string? AutoTagTarget(JsonObject watching, out string reason)
+    {
+        if (watching["warning"] is JsonObject warning)
+        {
+            reason = warning["message"]?.GetValue<string>() ?? "The resolver raised a warning.";
+            return null;
+        }
+        if (watching["anyLiveTarget"]?.GetValue<bool>() != true)
+        {
+            reason = "No clip is open in a player or freshly saved, so every candidate is only a " +
+                     "recency guess. Confirm the exact clip with the user.";
+            return null;
+        }
+        if (watching["candidates"] is not JsonArray { Count: > 0 } candidates ||
+            candidates[0] is not JsonObject top)
+        {
+            reason = "The resolver found no candidate clip.";
+            return null;
+        }
+        if (top["confidence"]?.GetValue<string>() != "high")
+        {
+            reason = "More than one clip could be the one meant. Confirm which with the user.";
+            return null;
+        }
+        if (top["note"] is JsonValue note)
+        {
+            reason = note.GetValue<string>();
+            return null;
+        }
+        reason = string.Empty;
+        return top["path"]!.GetValue<string>();
     }
 
     private static JsonObject FlushQueue(JsonObject? args, LibrarySandbox sandbox, DrainJournal? journal = null)
