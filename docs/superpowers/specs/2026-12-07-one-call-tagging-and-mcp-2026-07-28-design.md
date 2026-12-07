@@ -38,8 +38,9 @@ seconds. The lever is the NUMBER OF MODEL TURNS, not server speed.
    Jev idea rolled by hand: the fast deterministic decider (the resolver) acts alone when it is
    confident, and hands the question back to the slow model only when it is not. It is also what
    code mode would have bought, without needing the host.
-4. **Protocol upgrade to 2026-07-28.** Done because it was asked for and the plan already existed
-   (`docs/mcp-2026-07-28-migration.md`), NOT as a speed fix: it changes no per-call latency.
+4. **Protocol upgrade to 2026-07-28.** Done because it was asked for and a step plan already
+   existed (the maintainer's private working notes, not in this repo), NOT as a speed fix: it
+   changes no per-call latency.
 
 ## Design
 
@@ -84,7 +85,7 @@ stateless-era; `initialize` and everything else is handshake-era and byte-identi
 |---|---|
 | The fast path tags the wrong clip | It tags only on the resolver's existing "may tag" verdict; every other case writes nothing. Pure-function test covers each refusal branch. |
 | The model keeps using the two-call flow | The description says "prefer this" and leads with the trigger phrases. Unverified until dogfooded in a real host. |
-| No real 2026-07-28 client has been tried | Covered by our own tests and a raw stdio probe only. MCP Inspector run is still open (migration doc, step 8). |
+| No real 2026-07-28 client has been tried | Covered by our own tests and a raw stdio probe only. An MCP Inspector run against the built server is still open. |
 | Handshake-era regressions | Interleaved legacy/modern test; all pre-existing protocol tests unchanged and passing. |
 
 ## Definition of done
