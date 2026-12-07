@@ -27,7 +27,7 @@ internal static class SelfTest
         ["method"] = "initialize",
         ["params"] = new JsonObject
         {
-            ["protocolVersion"] = McpSession.LatestProtocolVersion,
+            ["protocolVersion"] = McpSession.LatestLegacyProtocolVersion,
             ["capabilities"] = new JsonObject(),
             ["clientInfo"] = new JsonObject
             {
@@ -48,6 +48,23 @@ internal static class SelfTest
 
     private const string LibraryListRequest =
         """{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"library_list","arguments":{}}}""";
+
+    // The one check that crosses the era split through the real process boundary: a cold,
+    // stateless-era server/discover carrying its own _meta, sent after the legacy conversation.
+    private static readonly string DiscoverRequest = new JsonObject
+    {
+        ["jsonrpc"] = "2.0",
+        ["id"] = 5,
+        ["method"] = "server/discover",
+        ["params"] = new JsonObject
+        {
+            ["_meta"] = new JsonObject
+            {
+                [RequestMeta.ProtocolVersionKey] = McpSession.LatestProtocolVersion,
+                [RequestMeta.ClientCapabilitiesKey] = new JsonObject(),
+            },
+        },
+    }.ToJsonString();
 
     /// <summary>
     /// Non-JSON stdout lines seen this run. The per-check failure already names the line; this
@@ -144,6 +161,16 @@ internal static class SelfTest
                           totalMatches is JsonValue total && total.TryGetValue(out int count) && count == 0;
             checks.Add(("tools/call round-trip (library_list)", listOk,
                 listOk ? "empty library listed" : listDetail ?? "unexpected response shape"));
+
+            // modern era: server/discover ─────────────────────────────────────────────
+            Send(server, DiscoverRequest);
+            JsonObject? discover = ReadResponse(server, ref channelDead, out string? discoverDetail);
+            bool discoverOk =
+                Str(discover?["result"]?["resultType"]) == "complete" &&
+                discover?["result"]?["supportedVersions"] is JsonArray discovered &&
+                discovered.Any(v => Str(v) == McpSession.LatestProtocolVersion);
+            checks.Add(("server/discover (stateless era)", discoverOk,
+                discoverOk ? McpSession.LatestProtocolVersion : discoverDetail ?? "unexpected response shape"));
 
             // clean shutdown ─────────────────────────────────────────────────────────
             server.StandardInput.Close();

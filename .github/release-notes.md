@@ -1,11 +1,16 @@
 Tag your game clips by voice, the moment they happen. clipmeta writes searchable metadata **inside** your MP4 files, so the tags travel with the clip.
 
-## What's new in v1.2.0
+## What's new in v1.2.1
 
-This release makes voice tagging quicker and brings the Claude Desktop extension up to the current MCP protocol. It builds on v1.1.0; your files and existing tags are untouched by the upgrade.
+A small correction to v1.2.0's MCP protocol support. If you use clipmeta through Claude Desktop, nothing changes in how it behaves; one-call tagging from v1.2.0 is untouched.
 
-- **Tag the clip you're watching in one step.** A new `library_tag_watching` tool finds the clip you are watching (or just saved from a game) and tags it in a single call. Before, Claude needed two calls for this, and each call is a pause while it thinks. It tags only when there is exactly one confident match. In every other case it writes nothing and asks you which clip you meant.
-- **Speaks the current MCP protocol (2026-07-28).** The extension now answers both the newer stateless style and the older handshake style, so it works with current and older hosts alike. Nothing changes in how you use it.
+- **Protocol answers corrected for newer MCP hosts.** v1.2.0 added support for the current MCP protocol (2026-07-28) beside the older one. Its "which versions do you speak?" answer also listed the older versions, which a newer host could then try to use in a way the server refuses. That answer now lists only what actually works. Two smaller responses were tightened in the same way.
+- **The built-in self-test checks the newer protocol too.** `clipmetamcp --selftest` now runs 12 checks, including one for the 2026-07-28 path.
+
+### Also new since v1.1.0 (from v1.2.0)
+
+- **Tag the clip you're watching in one step.** The `library_tag_watching` tool finds the clip you are watching (or just saved from a game) and tags it in a single call. It tags only when there is exactly one confident match. In every other case it writes nothing and asks you which clip you meant.
+- **Speaks the current MCP protocol (2026-07-28)** as well as the older handshake style, so it works with current and older hosts alike.
 - **All earlier safety carries forward.** Verified, all-or-nothing writes; the hard clips-folder sandbox; refusal on damaged or non-standard files.
 
 **Project site:** https://srfinch17.github.io/peckworks-clipmeta/

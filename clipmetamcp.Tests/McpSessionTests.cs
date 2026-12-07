@@ -25,62 +25,72 @@ public class McpSessionTests
 
     // ── 2026-07-28 stateless era (served beside the handshake era, decided per request) ────
 
-    private static string Modern(int id, string method, string version = McpSession.ModernProtocolVersion,
-        bool withCapabilities = true)
+    private static string Modern(int id, string method,
+        string version = McpSession.LatestProtocolVersion, bool withCapabilities = true) =>
+        McpHarness.ModernRequest(id, method, parameters: null, version, withCapabilities);
+
+    private static void AssertModernEnvelope(JsonNode result, bool cacheable)
     {
-        var meta = new JsonObject { [McpSession.MetaProtocolVersionKey] = version };
-        if (withCapabilities)
-            meta[McpSession.MetaClientCapabilitiesKey] = new JsonObject();
-        return new JsonObject
+        Assert.AreEqual("complete", result["resultType"]!.GetValue<string>());
+        JsonNode serverInfo = result["_meta"]![RequestMeta.ServerInfoKey]!;
+        Assert.AreEqual(McpSession.ServerName, serverInfo["name"]!.GetValue<string>());
+        Assert.AreEqual(McpSession.ServerVersion, serverInfo["version"]!.GetValue<string>());
+        if (cacheable)
         {
-            ["jsonrpc"] = "2.0",
-            ["id"] = id,
-            ["method"] = method,
-            ["params"] = new JsonObject { ["_meta"] = meta },
-        }.ToJsonString();
+            Assert.IsTrue(result["ttlMs"]!.GetValue<int>() >= 0);
+            Assert.AreEqual("public", result["cacheScope"]!.GetValue<string>());
+        }
+        else
+        {
+            Assert.IsNull(result["ttlMs"], "a tools/call result is not cacheable");
+            Assert.IsNull(result["cacheScope"], "a tools/call result is not cacheable");
+        }
     }
 
     [TestMethod]
-    public void Discover_Cold_AdvertisesBothErasWithNoHandshake()
+    public void Discover_Cold_AdvertisesOnlyModernVersions()
     {
         var responses = McpHarness.Run(null, Modern(1, "server/discover"));
 
         JsonNode result = responses[0]["result"]!;
         var versions = result["supportedVersions"]!.AsArray().Select(v => v!.GetValue<string>()).ToList();
-        CollectionAssert.AreEqual(new[] { "2026-07-28", "2025-11-25", "2025-06-18" }, versions);
-        Assert.AreEqual("complete", result["resultType"]!.GetValue<string>());
+        // Only versions usable with _meta may appear: a client reads this list and then SENDS one.
+        CollectionAssert.AreEqual(McpSession.ModernProtocolVersions.ToList(), versions);
         Assert.IsInstanceOfType<JsonObject>(result["capabilities"]!["tools"]);
-        Assert.AreEqual(McpSession.ServerName,
-            result["_meta"]![McpSession.MetaServerInfoKey]!["name"]!.GetValue<string>());
-        Assert.IsTrue(result["ttlMs"]!.GetValue<int>() > 0);
-        Assert.AreEqual("public", result["cacheScope"]!.GetValue<string>());
+        AssertModernEnvelope(result, cacheable: true);
     }
 
     [TestMethod]
-    public void ModernToolsList_Cold_IsStampedAndCacheable()
+    public void Discover_WithoutMeta_IsLegacy_MethodNotFound()
     {
-        var responses = McpHarness.Run(null, Modern(1, "tools/list"));
+        // No _meta means a legacy request, and the legacy era has no server/discover.
+        var responses = McpHarness.Run(null, McpHarness.Request(1, "server/discover"));
+
+        Assert.AreEqual(JsonRpcErrorCodes.MethodNotFound, responses[0]["error"]!["code"]!.GetValue<int>());
+    }
+
+    [TestMethod]
+    public void ModernToolsList_Cold_HasFullToolSetAndEnvelope()
+    {
+        var modern = McpHarness.Run(null, Modern(1, "tools/list"));
+        var legacy = McpHarness.Run(null, McpHarness.Request(1, "tools/list"));
+
+        JsonNode result = modern[0]["result"]!;
+        Assert.AreEqual(legacy[0]["result"]!["tools"]!.AsArray().Count, result["tools"]!.AsArray().Count,
+            "a stateless request needs no initialize first and serves the same tool set");
+        AssertModernEnvelope(result, cacheable: true);
+    }
+
+    [TestMethod]
+    public void ModernToolsCall_Cold_HasEnvelopeButNoCacheHints()
+    {
+        // An unconfigured-sandbox refusal is enough to see the result shape.
+        var responses = McpHarness.Run(null, McpHarness.ModernRequest(1, "tools/call",
+            new JsonObject { ["name"] = "library_list", ["arguments"] = new JsonObject() }));
 
         JsonNode result = responses[0]["result"]!;
-        Assert.IsTrue(result["tools"]!.AsArray().Count > 0, "a stateless request needs no initialize first");
-        Assert.AreEqual("complete", result["resultType"]!.GetValue<string>());
-        Assert.IsNotNull(result["ttlMs"]);
-        Assert.IsNotNull(result["cacheScope"]);
-    }
-
-    [TestMethod]
-    public void LegacyAndModern_Interleaved_DoNotContaminateEachOther()
-    {
-        var responses = McpHarness.Run(null,
-            McpHarness.InitializeRequest,
-            Modern(2, "tools/list"),
-            McpHarness.Request(3, "tools/list"),
-            McpHarness.Request(4, "ping"));
-
-        Assert.IsNotNull(responses[1]["result"]!["resultType"], "modern request is stamped");
-        Assert.IsNull(responses[2]["result"]!["resultType"], "a legacy request after a modern one stays legacy");
-        Assert.IsNull(responses[2]["result"]!["ttlMs"]);
-        Assert.IsNotNull(responses[3]["result"], "ping still answers for legacy clients");
+        Assert.IsTrue(result["isError"]!.GetValue<bool>());
+        AssertModernEnvelope(result, cacheable: false);
     }
 
     [TestMethod]
@@ -91,7 +101,18 @@ public class McpSessionTests
         JsonNode error = responses[0]["error"]!;
         Assert.AreEqual(-32022, error["code"]!.GetValue<int>());
         Assert.AreEqual("1900-01-01", error["data"]!["requested"]!.GetValue<string>());
-        Assert.AreEqual("2026-07-28", error["data"]!["supported"]![0]!.GetValue<string>());
+        CollectionAssert.AreEqual(McpSession.ModernProtocolVersions.ToList(),
+            error["data"]!["supported"]!.AsArray().Select(v => v!.GetValue<string>()).ToList());
+    }
+
+    [TestMethod]
+    public void Modern_LegacyVersionInMeta_IsUnsupported()
+    {
+        // A modern-era request naming a legacy version: modern era, not a modern version.
+        var responses = McpHarness.Run(null,
+            Modern(1, "server/discover", version: McpSession.LatestLegacyProtocolVersion));
+
+        Assert.AreEqual(-32022, responses[0]["error"]!["code"]!.GetValue<int>());
     }
 
     [TestMethod]
@@ -108,6 +129,57 @@ public class McpSessionTests
         var responses = McpHarness.Run(null, Modern(1, "ping"));
 
         Assert.AreEqual(JsonRpcErrorCodes.MethodNotFound, responses[0]["error"]!["code"]!.GetValue<int>());
+    }
+
+    [TestMethod]
+    public void Modern_Initialize_IsMethodNotFound_AndNamesTheModernVersion()
+    {
+        var responses = McpHarness.Run(null, Modern(1, "initialize"));
+
+        JsonNode error = responses[0]["error"]!;
+        Assert.AreEqual(JsonRpcErrorCodes.MethodNotFound, error["code"]!.GetValue<int>());
+        StringAssert.Contains(error["message"]!.GetValue<string>(), "2026-07-28");
+    }
+
+    [TestMethod]
+    public void Legacy_InitializeRequestingModernVersion_AnswersLatestLegacy()
+    {
+        // R7: bumping LatestProtocolVersion must never change what the legacy handshake says.
+        var responses = McpHarness.Run(null, InitializeWithVersion("2026-07-28"));
+
+        Assert.AreEqual("2025-11-25", responses[0]["result"]!["protocolVersion"]!.GetValue<string>());
+    }
+
+    [TestMethod]
+    public void Legacy_ToolsList_CarriesNoModernFields()
+    {
+        var responses = McpHarness.Run(null, McpHarness.Request(1, "tools/list"));
+
+        JsonNode result = responses[0]["result"]!;
+        foreach (string key in new[] { "resultType", "ttlMs", "cacheScope", "_meta" })
+            Assert.IsNull(result[key], $"legacy tools/list must not carry '{key}' (byte-for-byte guard)");
+    }
+
+    [TestMethod]
+    public void LegacyAndModern_Interleaved_EachResponseHasItsOwnErasShape()
+    {
+        // The test that proves the design: it fails the moment the session remembers an era.
+        var responses = McpHarness.Run(null,
+            Modern(1, "tools/list"),
+            McpHarness.InitializeRequest.Replace("\"id\":1", "\"id\":2"),
+            Modern(3, "server/discover"),
+            McpHarness.Request(4, "ping"),
+            McpHarness.ModernRequest(5, "tools/call",
+                new JsonObject { ["name"] = "library_list", ["arguments"] = new JsonObject() }),
+            McpHarness.Request(6, "tools/list"));
+
+        AssertModernEnvelope(responses[0]["result"]!, cacheable: true);
+        Assert.AreEqual("2025-11-25", responses[1]["result"]!["protocolVersion"]!.GetValue<string>());
+        Assert.IsNull(responses[1]["result"]!["resultType"], "initialize stays a legacy result");
+        AssertModernEnvelope(responses[2]["result"]!, cacheable: true);
+        Assert.AreEqual(0, ((JsonObject)responses[3]["result"]!).Count, "legacy ping answers an empty result");
+        AssertModernEnvelope(responses[4]["result"]!, cacheable: false);
+        Assert.IsNull(responses[5]["result"]!["resultType"], "a legacy request after modern ones stays legacy");
     }
 
     [TestMethod]
@@ -132,7 +204,7 @@ public class McpSessionTests
     {
         var responses = McpHarness.Run(null, InitializeWithVersion("9999-01-01"));
 
-        Assert.AreEqual(McpSession.LatestProtocolVersion,
+        Assert.AreEqual(McpSession.LatestLegacyProtocolVersion,
             responses[0]["result"]?["protocolVersion"]?.GetValue<string>());
     }
 
@@ -296,7 +368,7 @@ public class McpSessionTests
         // would be a lie. A client requesting it gets our latest instead.
         var responses = McpHarness.Run(null, InitializeWithVersion("2025-03-26"));
 
-        Assert.AreEqual(McpSession.LatestProtocolVersion,
+        Assert.AreEqual(McpSession.LatestLegacyProtocolVersion,
             responses[0]["result"]?["protocolVersion"]?.GetValue<string>());
     }
 

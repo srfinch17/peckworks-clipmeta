@@ -67,17 +67,9 @@ is not marked by this path, matching `library_queue_tag` today.
 
 ### MCP 2026-07-28, served beside the handshake era
 
-Era is decided per request and never remembered (the revision forbids relying on earlier
-requests). A request whose `params._meta` names `io.modelcontextprotocol/protocolVersion` is
-stateless-era; `initialize` and everything else is handshake-era and byte-identical to before.
-
-- `server/discover`: `supportedVersions`, `capabilities`, `ttlMs`, `cacheScope`, stamped.
-- Stateless results are stamped with `resultType: "complete"` and server identity in `_meta`.
-- Stateless `tools/list` adds `ttlMs` (300000) and `cacheScope` ("public": same list for every
-  caller, no user data).
-- A version other than `2026-07-28` in `_meta`: error `-32022` with `data.supported` and
-  `data.requested`. Missing `clientCapabilities`: `-32602`.
-- `ping` answers handshake-era callers only; a stateless `ping` is Method not found.
+The governing design is `2026-09-09-mcp-2026-07-28-dual-era-design.md` (same folder). The first
+cut, released as v1.2.0, was written without it because it sat on an unmerged branch nobody
+listed; v1.2.1 replaced that cut with the spec's design. Do not use this section as the reference.
 
 ## Risks
 
