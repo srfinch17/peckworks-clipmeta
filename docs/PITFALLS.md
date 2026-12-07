@@ -8,6 +8,58 @@ Format: newest entries at the top of "Field-discovered." The "MP4 format hazards
 
 ## Field-discovered (append here as we go)
 
+## 2026-12-07, The copy Claude Desktop runs was six months behind the repo, and nothing said so
+**Symptom:** the maintainer found the tools "too slow by a bit" and rarely used them. The installed
+extension turned out to be the 2026-06-12 build: 10 tools, no `library_watching`, no queue. Every
+release since had been built, tested and published, and never installed.
+**Why nothing caught it:** `check-version.ps1` probes the repo-built exe. The installed copy lives
+in Desktop's own folder (Store build: `%LOCALAPPDATA%\Claude-Data\claude_pzs8sxrjxfjjc\Claude
+Extensions\local.unpacked.peckworks-lab.clipmeta\`), which no script looked at.
+**Fix:** `tools/install-desktop.ps1` copies `dist\clipmeta-unpacked` over that folder and fails
+unless the installed exe then reports `VERSION`. To ask what Desktop really runs, run THAT exe
+with `--version`, or pipe a `tools/list` request into it.
+
+## 2026-12-07, Installing over a running server updates the label and not the program
+**Symptom:** after a copy into the installed folder, `manifest.json` said 1.2.1 while
+`server\clipmetamcp.exe` still reported 1.2.0.
+**Cause:** Claude Desktop keeps the server process alive, and Windows locks a running exe.
+`Copy-Item` fails on the exe and still overwrites every unlocked file beside it.
+**Fix:** `install-desktop.ps1` refuses while any `clipmetamcp` process exists. Ask the user to quit
+Desktop (tray icon, Quit; closing the window is not enough). Never kill the process for them.
+
+## 2026-12-07, The slowness a user feels is the model's turns, not the server
+**Measured:** the server answers in 2 to 25 ms per call (process start about 950 ms, once). Each
+tool call still costs a full model turn in the host, which is seconds. Tagging the playing clip
+took two calls (`library_watching`, then a write), so two turns.
+**What does not help:** a faster server, a newer protocol revision (the 2026-07-28 revision removes
+the handshake, which runs once per process), or "code mode" (a host feature; a server cannot turn
+it on).
+**What helps:** fewer turns. `library_tag_watching` does both steps in one call and only acts when
+the resolver's existing verdict is a single confident live target. Do the same for any future
+workflow that needs two or more calls in a row with no human decision between them.
+
+## 2026-12-07, `dotnet test --no-build` passes on the PREVIOUS binaries when the build just failed
+**Symptom:** `dotnet build` reported 1 error (a transient file lock), and the following
+`dotnet test --no-build` was green.
+**Cause:** `--no-build` tests whatever is already in `bin/`, which was the build before.
+**Fix:** a green run counts only when the build immediately before it printed 0 errors. Rebuild
+until clean, then test.
+
+## 2026-12-07, MCP 2026-07-28: the era of a request is decided per request, from flat `_meta` keys
+**Gotchas met while building the dual-era server** (design:
+`docs/superpowers/specs/2026-09-09-mcp-2026-07-28-dual-era-design.md`):
+- The keys are FLAT strings containing a slash (`_meta["io.modelcontextprotocol/protocolVersion"]`),
+  not nested objects. A nested lookup silently finds nothing and every request looks legacy.
+- Never cache the era on the session. A legacy and a modern client can interleave on one pipe in
+  tests, and the stateless revision has no session to cache on.
+- `server/discover` lists modern versions only. Listing legacy versions there tells a stateless
+  client it may speak a version that needs the `initialize` handshake.
+- An unsupported per-request version is error `-32022` with `data.supported` and `data.requested`,
+  not `-32602`. Missing client capabilities on a modern request is `-32602`.
+- `ping` and `initialize` do not exist in the modern era: answer Method not found.
+- v1.2.0 got four of these wrong because it was written without reading the design spec, which
+  sat on an unmerged branch. See the planning rule in `CLAUDE.md`.
+
 ## 2026-07-01, Known limitation: a hard process kill mid-write can orphan a `<file>.<guid>.tmp` sibling
 **Symptom:** if the process is killed hard (power loss, `kill -9`, task-manager "End task") between
 the write engine creating its `<clip>.<guid>.tmp` temp file and the terminal `File.Replace` swap,
