@@ -20,6 +20,12 @@ public static class JsonRpcErrorCodes
 
     /// <summary>Internal JSON-RPC error.</summary>
     public const int InternalError = -32603;
+
+    /// <summary>
+    /// MCP 2026-07-28: the per-request protocol version is not one this server serves. The error
+    /// <c>data</c> carries <c>supported</c> (versions we serve) and <c>requested</c>.
+    /// </summary>
+    public const int UnsupportedProtocolVersion = -32022;
 }
 
 /// <summary>One incoming JSON-RPC 2.0 message: a request (has an id) or a notification (no id).</summary>
@@ -105,13 +111,16 @@ public static class JsonRpcWriter
     /// Writes an error response. A null <paramref name="id"/> is serialized as JSON null,
     /// which JSON-RPC requires for requests whose id could not be read (parse errors).
     /// </summary>
-    public static void WriteError(TextWriter output, JsonNode? id, int code, string message)
+    public static void WriteError(TextWriter output, JsonNode? id, int code, string message, JsonNode? data = null)
     {
+        var error = new JsonObject { ["code"] = code, ["message"] = message };
+        if (data is not null)
+            error["data"] = data;
         var response = new JsonObject
         {
             ["jsonrpc"] = "2.0",
             ["id"] = id?.DeepClone(),
-            ["error"] = new JsonObject { ["code"] = code, ["message"] = message },
+            ["error"] = error,
         };
         WriteLine(output, response);
     }

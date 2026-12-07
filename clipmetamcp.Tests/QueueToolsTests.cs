@@ -299,6 +299,92 @@ public class QueueToolsTests
         Assert.AreEqual(1, data.Entries.Count, "queue must have exactly one entry");
     }
 
+    // ── library_tag_watching: the one-call fast path ─────────────────────────────────────
+
+    private static JsonObject WatchingResponse(bool anyLive, string confidence, string? note = null)
+    {
+        var candidate = new JsonObject { ["path"] = @"C:\lib\a.mp4", ["confidence"] = confidence };
+        if (note is not null) candidate["note"] = note;
+        return new JsonObject { ["anyLiveTarget"] = anyLive, ["candidates"] = new JsonArray(candidate) };
+    }
+
+    /// <summary>The decision rule: only a live, high-confidence, note-free, warning-free top candidate auto-tags.</summary>
+    [TestMethod]
+    public void AutoTagTarget_OnlyAConfidentLiveTargetIsReturned()
+    {
+        Assert.AreEqual(@"C:\lib\a.mp4", QueueTools.AutoTagTarget(WatchingResponse(true, "high"), out _));
+
+        Assert.IsNull(QueueTools.AutoTagTarget(WatchingResponse(false, "high"), out string notLive),
+            "anyLiveTarget false is only a recency guess: never auto-tag");
+        Assert.IsTrue(notLive.Length > 0, "a refusal must carry a reason for the model");
+        Assert.IsNull(QueueTools.AutoTagTarget(WatchingResponse(true, "low"), out _), "low confidence must confirm");
+        Assert.IsNull(QueueTools.AutoTagTarget(WatchingResponse(true, "high", note: "ambiguous name"), out _),
+            "a candidate note means confirm with the user");
+
+        JsonObject warned = WatchingResponse(true, "high");
+        warned["warning"] = new JsonObject { ["type"] = "player_outside_library", ["message"] = "Do not tag." };
+        Assert.IsNull(QueueTools.AutoTagTarget(warned, out string why), "a blocking warning must never auto-tag");
+        Assert.AreEqual("Do not tag.", why);
+
+        Assert.IsNull(QueueTools.AutoTagTarget(
+            new JsonObject { ["anyLiveTarget"] = true, ["candidates"] = new JsonArray() }, out _));
+    }
+
+    /// <summary>
+    /// Two clips saved at once is ambiguous (no single live target), so the fast path must write
+    /// NOTHING and hand back the full watching result for the model to confirm from.
+    /// </summary>
+    [TestMethod]
+    public void TagWatching_AmbiguousTarget_WritesNothing_ReturnsCandidates()
+    {
+        File.WriteAllBytes(Path.Combine(_lib, "a.mp4"), Array.Empty<byte>());
+        File.WriteAllBytes(Path.Combine(_lib, "b.mp4"), Array.Empty<byte>());
+
+        JsonObject result = Call("library_tag_watching", new JsonObject
+        {
+            ["fields"] = new JsonObject { ["tags"] = "headshot" },
+        });
+
+        Assert.IsNull(result["isError"], "an unconfident resolve is a normal answer, not an error");
+        JsonObject s = Structured(result);
+        Assert.IsFalse(s["tagged"]!.GetValue<bool>());
+        Assert.IsTrue(s["reason"]!.GetValue<string>().Length > 0);
+        Assert.IsTrue(s["watching"]!["candidates"]!.AsArray().Count >= 1,
+            "the watching result must ride along so no second library_watching call is needed");
+        Assert.AreEqual(0, TagQueue.Load(_lib).Entries.Count, "nothing may be queued without a confident target");
+    }
+
+    /// <summary>
+    /// Gaming mode end to end: ONE freshly saved clip and no player open is a confident live target
+    /// (Policy A), so a single call resolves it, writes the tag, and reports it as written.
+    /// </summary>
+    [TestMethod]
+    public void TagWatching_SingleFreshSave_TagsAndWritesInOneCall()
+    {
+        string clip = PrepareClip();
+
+        JsonObject result = Call("library_tag_watching", new JsonObject
+        {
+            ["fields"] = new JsonObject { ["tags"] = "headshot" },
+        });
+
+        Assert.IsNull(result["isError"], "expected success but got: " + result.ToJsonString());
+        JsonObject s = Structured(result);
+        Assert.IsTrue(s["tagged"]!.GetValue<bool>(), "a single fresh save must auto-tag: " + s.ToJsonString());
+        Assert.AreEqual(clip, s["path"]!.GetValue<string>(), ignoreCase: true);
+        Assert.AreEqual("written", s["landed"]!.GetValue<string>());
+        Assert.AreEqual(0, TagQueue.Load(_lib).Entries.Count, "an unlocked clip must not be left in the queue");
+
+        JsonObject read = Structured(Call("clip_get_metadata", new JsonObject { ["path"] = clip }));
+        Assert.AreEqual("headshot", read["fields"]!["tags"]!.GetValue<string>(), "the tag must be in the file");
+    }
+
+    [TestMethod]
+    public void TagWatching_MissingFields_Refuses()
+    {
+        AssertRefused(Call("library_tag_watching", new JsonObject()), "'fields' argument is required");
+    }
+
     // ── §4.4: pump wake guard for unlocked clips ──────────────────────────────────────────
 
     /// <summary>

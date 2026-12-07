@@ -14,10 +14,40 @@ namespace ClipMetaMcp.Protocol;
 public sealed class McpSession
 {
     /// <summary>
-    /// Newest MCP protocol revision this server implements. Verified current at
-    /// modelcontextprotocol.io on 2026-06-11 (spec risk R3: re-check on upgrade).
+    /// Newest HANDSHAKE-era MCP revision this server implements (the era that opens with
+    /// <c>initialize</c>). Offered to legacy clients. The stateless era is
+    /// <see cref="ModernProtocolVersion"/>; one session serves both, decided per request.
     /// </summary>
     public const string LatestProtocolVersion = "2025-11-25";
+
+    /// <summary>
+    /// The stateless MCP revision this server implements: no <c>initialize</c> handshake, every
+    /// request carries its protocol version and client capabilities in <c>_meta</c>, and
+    /// <c>server/discover</c> replaces the handshake's capability exchange. Verified against
+    /// modelcontextprotocol.io on 2026-12-07 (spec risk R3: re-check on upgrade).
+    /// </summary>
+    public const string ModernProtocolVersion = "2026-07-28";
+
+    /// <summary>Per-request <c>_meta</c> key carrying the client's protocol version (stateless era).</summary>
+    public const string MetaProtocolVersionKey = "io.modelcontextprotocol/protocolVersion";
+
+    /// <summary>Per-request <c>_meta</c> key carrying the client's capabilities (stateless era, required).</summary>
+    public const string MetaClientCapabilitiesKey = "io.modelcontextprotocol/clientCapabilities";
+
+    /// <summary>Result <c>_meta</c> key under which a stateless-era result names this server.</summary>
+    public const string MetaServerInfoKey = "io.modelcontextprotocol/serverInfo";
+
+    /// <summary>
+    /// Freshness hint (milliseconds) on cacheable stateless-era results. The tool list and the
+    /// discover answer are fixed for the life of the process, so five minutes is conservative.
+    /// </summary>
+    public const int CacheTtlMs = 300_000;
+
+    /// <summary>
+    /// Cache scope on cacheable stateless-era results. "public": the tool list and discover answer
+    /// are identical for every caller and contain no user data.
+    /// </summary>
+    public const string CacheScope = "public";
 
     /// <summary>
     /// All revisions we can honestly claim: our surface (lifecycle + tools) is identical across
@@ -120,21 +150,58 @@ public sealed class McpSession
 
         JsonNode id = message.Id!; // non-null: notifications returned above, null ids rejected above
 
+        // Era is decided PER REQUEST and never remembered: a request that names its protocol
+        // version in _meta is stateless-era ("modern"); anything else is handshake-era and takes
+        // the unchanged legacy path. Caching "this client is modern" on the session would rebuild
+        // the very session state the 2026-07-28 revision deleted. 'initialize' is always legacy.
+        bool modern = false;
+        if (message.Method != "initialize" &&
+            message.Params?["_meta"] is JsonObject meta &&
+            meta[MetaProtocolVersionKey] is JsonValue metaVersion &&
+            metaVersion.TryGetValue(out string? requestedVersion))
+        {
+            if (requestedVersion != ModernProtocolVersion)
+            {
+                var supported = new JsonArray();
+                foreach (string v in AllServedVersions)
+                    supported.Add(v);
+                JsonRpcWriter.WriteError(_output, id, JsonRpcErrorCodes.UnsupportedProtocolVersion,
+                    "Unsupported protocol version",
+                    new JsonObject { ["supported"] = supported, ["requested"] = requestedVersion });
+                return;
+            }
+            if (meta[MetaClientCapabilitiesKey] is not JsonObject)
+            {
+                JsonRpcWriter.WriteError(_output, id, JsonRpcErrorCodes.InvalidParams,
+                    $"Invalid params: _meta must carry an object '{MetaClientCapabilitiesKey}'.");
+                return;
+            }
+            modern = true;
+        }
+
         switch (message.Method)
         {
             case "initialize":
                 HandleInitialize(id, message.Params);
                 break;
 
+            case "server/discover":
+                // Answered for every caller, with or without _meta: it is how a client asks
+                // which era this server speaks before committing to one.
+                HandleDiscover(id);
+                break;
+
             case "tools/list":
-                HandleToolsList(id);
+                HandleToolsList(id, modern);
                 break;
 
             case "tools/call":
-                HandleToolsCall(id, message.Params);
+                HandleToolsCall(id, message.Params, modern);
                 break;
 
-            case "ping":
+            // 'ping' was removed in 2026-07-28: legacy clients keep it, a modern request for it
+            // falls through to Method not found.
+            case "ping" when !modern:
                 JsonRpcWriter.WriteResult(_output, id, new JsonObject());
                 break;
 
@@ -169,7 +236,44 @@ public sealed class McpSession
         _logger.LogVerbose($"initialize: client requested '{requested ?? "(none)"}', negotiated '{negotiated}'");
     }
 
-    private void HandleToolsList(JsonNode id)
+    /// <summary>Every revision this server serves, newest first (stateless era, then handshake era).</summary>
+    private static IEnumerable<string> AllServedVersions =>
+        SupportedProtocolVersions.Prepend(ModernProtocolVersion);
+
+    /// <summary>
+    /// Stamps a stateless-era result with the fields 2026-07-28 requires on every result
+    /// (<c>resultType</c>) and recommends (server identity in <c>_meta</c>). Legacy results are
+    /// returned untouched so handshake-era responses stay byte-identical.
+    /// </summary>
+    private static JsonObject Stamp(JsonObject result, bool modern)
+    {
+        if (modern)
+        {
+            result["resultType"] = "complete";
+            result["_meta"] = new JsonObject
+            {
+                [MetaServerInfoKey] = new JsonObject { ["name"] = ServerName, ["version"] = ServerVersion },
+            };
+        }
+        return result;
+    }
+
+    private void HandleDiscover(JsonNode id)
+    {
+        var versions = new JsonArray();
+        foreach (string v in AllServedVersions)
+            versions.Add(v);
+        var result = new JsonObject
+        {
+            ["supportedVersions"] = versions,
+            ["capabilities"] = new JsonObject { ["tools"] = new JsonObject() },
+            ["ttlMs"] = CacheTtlMs,
+            ["cacheScope"] = CacheScope,
+        };
+        JsonRpcWriter.WriteResult(_output, id, Stamp(result, modern: true));
+    }
+
+    private void HandleToolsList(JsonNode id, bool modern)
     {
         var tools = new JsonArray();
         foreach (ToolDefinition tool in _registry.All)
@@ -183,10 +287,16 @@ public sealed class McpSession
                 ["inputSchema"] = tool.InputSchema.DeepClone(),
             });
         }
-        JsonRpcWriter.WriteResult(_output, id, new JsonObject { ["tools"] = tools });
+        var result = new JsonObject { ["tools"] = tools };
+        if (modern)
+        {
+            result["ttlMs"] = CacheTtlMs;
+            result["cacheScope"] = CacheScope;
+        }
+        JsonRpcWriter.WriteResult(_output, id, Stamp(result, modern));
     }
 
-    private void HandleToolsCall(JsonNode id, JsonNode? requestParams)
+    private void HandleToolsCall(JsonNode id, JsonNode? requestParams, bool modern)
     {
         string? name = null;
         JsonObject? arguments = null;
@@ -244,7 +354,7 @@ public sealed class McpSession
             _logger.Log($"tool {name}: failed, {ex}");
         }
 
-        JsonRpcWriter.WriteResult(_output, id, callResult);
+        JsonRpcWriter.WriteResult(_output, id, Stamp(callResult, modern));
     }
 
     private static JsonObject ToolErrorResult(string message) => new()

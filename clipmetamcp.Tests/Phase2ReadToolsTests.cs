@@ -123,6 +123,7 @@ public class Phase2ReadToolsTests
                 "clip_set_fields", "clip_append_field", "clip_clear_fields", "clip_clear_all",
                 "library_list_backups", "clip_restore_backup", "clip_prune_backups",
                 "library_queue_tag", "library_flush_queue", "library_queue_status",
+                "library_tag_watching",
             },
             names,
             "tools/list must expose the read + write + backup + queue surface in registration order");
