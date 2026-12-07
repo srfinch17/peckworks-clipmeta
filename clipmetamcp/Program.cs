@@ -153,7 +153,8 @@ internal static class Program
             QueueTools.RegisterAll(registry, sandbox, pump, drainJournal, reviewWatcher, selfLedger);
 
             logger.Log(
-                $"clipmetamcp {McpSession.ServerVersion} serving; protocol {McpSession.LatestProtocolVersion}; " +
+                $"clipmetamcp {McpSession.ServerVersion} serving; protocol {McpSession.LatestProtocolVersion} " +
+                $"(legacy {McpSession.LatestLegacyProtocolVersion}); " +
                 $"library root: {sandbox.Root ?? "(not configured)"}");
 
             try

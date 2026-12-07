@@ -23,7 +23,7 @@ internal static class McpHarness
         ["method"] = "initialize",
         ["params"] = new JsonObject
         {
-            ["protocolVersion"] = McpSession.LatestProtocolVersion,
+            ["protocolVersion"] = McpSession.LatestLegacyProtocolVersion,
             ["capabilities"] = new JsonObject(),
             ["clientInfo"] = new JsonObject { ["name"] = "tests", ["version"] = "1.0" },
         },
@@ -137,6 +137,30 @@ internal static class McpHarness
             ["method"] = "tools/call",
             ["params"] = new JsonObject { ["name"] = tool, ["arguments"] = arguments },
         }.ToJsonString();
+
+    /// <summary>
+    /// Builds a stateless-era (2026-07-28) request line: <paramref name="parameters"/> (or an empty
+    /// object) stamped with the required per-request <c>_meta</c>. <paramref name="version"/>
+    /// defaults to the newest revision; <paramref name="withCapabilities"/> false omits the
+    /// required capabilities key, to exercise the malformed-request refusal.
+    /// </summary>
+    public static string ModernRequest(
+        int id, string method, JsonObject? parameters = null,
+        string version = McpSession.LatestProtocolVersion, bool withCapabilities = true)
+    {
+        var meta = new JsonObject { [RequestMeta.ProtocolVersionKey] = version };
+        if (withCapabilities)
+            meta[RequestMeta.ClientCapabilitiesKey] = new JsonObject();
+        parameters ??= new JsonObject();
+        parameters["_meta"] = meta;
+        return new JsonObject
+        {
+            ["jsonrpc"] = "2.0",
+            ["id"] = id,
+            ["method"] = method,
+            ["params"] = parameters,
+        }.ToJsonString();
+    }
 
     /// <summary>Builds a parameterless request line (tools/list, ping).</summary>
     public static string Request(int id, string method) =>
