@@ -9,6 +9,21 @@ owner greenlights this feature it starts from a short confirmation brainstorm, n
 exploration. **It deliberately does NOT settle product decisions.** Run a proper
 `superpowers:brainstorming` pass before building.
 
+> **Corrections, 2026-12-19 (found while surveying this repo for another project; checked against the code at
+> v1.2.1, not yet applied to the tables below):**
+>
+> 1. **`stsz` is not walked by anything.** The Bitrate row says "`stsz` is walked for chunk-offset work". It is not.
+>    `Mp4Parser` only lists `stsz` as a FullBox (`Mp4Parser.cs:23`) and decodes nothing in it. The chunk-offset work
+>    in `Mp4Writer` rewrites `stco` and `co64` only (`Mp4Writer.cs:611-613`). So bitrate from summed sample sizes
+>    starts from zero: a new `stsz` decoder, not a reuse. The same holds for `stsc`, `ctts`, `elst` and `esds`:
+>    recognised by name, not decoded.
+> 2. **`EnrichFrameRate` is now `EnrichTrack`** (`Mp4Parser.cs:656`). The Frame rate row cites the old name and the
+>    old line range.
+> 3. **A possible second customer for sample-table decoding:** a sound-clip cutter in a sibling project jumps into
+>    a clip's audio and lands up to about 30 ms off, because it cannot tell which block of sound it landed on.
+>    Decoded `stts`, `stsc`, `stsz`, `stco`/`co64` and `elst` for the audio track would give that. Weigh it when
+>    sizing Tier 2: typed sample tables would serve both bitrate here and exact cuts there.
+
 ## Why this exists
 
 During the boxtree design I told the owner media-technical facts were "hard, a different
